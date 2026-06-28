@@ -112,6 +112,7 @@ button:disabled {
 
 .status,
 .pill {
+  appearance: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -124,6 +125,14 @@ button:disabled {
   border: 1px solid #303845;
   color: #cdd6e4;
   white-space: nowrap;
+}
+
+.status {
+  background: #151a21;
+}
+
+.status:hover {
+  border-color: #4a5566;
 }
 
 .status.good,
@@ -170,6 +179,36 @@ button:disabled {
   border: 1px solid #303845;
 }
 
+.status-detail {
+  display: grid;
+  grid-template-columns: minmax(160px, 0.34fr) 1fr;
+  gap: 12px;
+  align-items: stretch;
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid #222832;
+  background: #0e1218;
+}
+
+.status-detail-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: #f8fafc;
+}
+
+.status-detail-title svg {
+  color: #23c483;
+}
+
+.status-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(120px, 1fr));
+  gap: 10px;
+}
+
 .command-bar {
   display: grid;
   grid-template-columns: repeat(5, minmax(110px, 1fr)) minmax(360px, 1.35fr);
@@ -213,6 +252,10 @@ button:disabled {
 .metric.bad strong,
 .down {
   color: #ff6464;
+}
+
+.metric.warn strong {
+  color: #f6bc5e;
 }
 
 .sim-actions {
@@ -444,6 +487,38 @@ button:disabled {
   border-color: #23c483;
 }
 
+.field-with-action > span {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.field-with-action button,
+.tag-row button {
+  min-height: 26px;
+  border-radius: 7px;
+  padding: 0 8px;
+  color: #dce4ee;
+  background: #232a35;
+  border: 1px solid #303845;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.field-with-action button:disabled {
+  opacity: 0.45;
+}
+
+.tag-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  margin: -2px 0 12px;
+  color: #8f9aa8;
+}
+
 .segmented {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -608,15 +683,21 @@ td {
 
 @media (max-width: 1260px) {
   .command-bar,
+  .status-detail,
   .workspace,
   .lower-grid {
     grid-template-columns: 1fr 1fr;
   }
 
   .sim-actions,
+  .status-detail-title,
   .market-panel,
   .telemetry {
     grid-column: 1 / -1;
+  }
+
+  .status-detail-grid {
+    grid-template-columns: repeat(2, minmax(120px, 1fr));
   }
 }
 
@@ -634,6 +715,7 @@ td {
 
   .topbar,
   .command-bar,
+  .status-detail,
   .workspace,
   .lower-grid,
   .quote-strip,
@@ -651,6 +733,10 @@ td {
 
   .sim-actions button {
     flex: 1 1 120px;
+  }
+
+  .status-detail-grid {
+    grid-template-columns: 1fr;
   }
 
   .market-panel {

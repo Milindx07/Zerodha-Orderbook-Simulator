@@ -1,6 +1,7 @@
 import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
 import Fastify, { FastifyInstance } from "fastify";
+import type { SystemStatus } from "@orderbook/shared";
 import { WebSocket } from "ws";
 import { z } from "zod";
 import { AppConfig, getConfig } from "./config.js";
@@ -30,10 +31,26 @@ const orderPatchSchema = z.object({
   quantity: z.number().int().positive().optional(),
   price: z.number().positive().optional(),
   triggerPrice: z.number().positive().optional(),
-  validity: z.enum(["DAY", "IOC"]).optional(),
+  validity: z.enum(["DAY", "IOC", "TTL"]).optional(),
+  validityTtl: z.number().int().min(1).max(999).optional(),
   product: z.enum(["CNC", "MIS", "NRML"]).optional(),
-  orderType: z.enum(["MARKET", "LIMIT", "SL", "SL-M"]).optional()
+  orderType: z.enum(["MARKET", "LIMIT", "SL", "SL-M"]).optional(),
+  tag: z.string().regex(/^[A-Za-z0-9_-]{1,20}$/).optional()
 });
+
+const orderCapabilities: SystemStatus["orderCapabilities"] = {
+  orderTypes: ["MARKET", "LIMIT", "SL", "SL-M"],
+  products: ["CNC", "MIS", "NRML"],
+  validity: ["DAY", "IOC", "TTL"],
+  ttlRangeMinutes: {
+    min: 1,
+    max: 999,
+    defaultValue: 5
+  },
+  triggerOrderTypes: ["SL", "SL-M"],
+  tagPresets: ["intraday", "delivery", "hedge", "scalp", "basket", "api"],
+  tagMaxLength: 20
+};
 
 const numberQuery = (value: unknown, fallback: number) => {
   const parsed = Number(value);
@@ -77,6 +94,38 @@ export const buildApp = async (options: BuildOptions = {}): Promise<TradingApp> 
   const marketClients = new Map<WebSocket, Set<number> | undefined>();
   const orderClients = new Set<WebSocket>();
 
+  const systemStatus = async (): Promise<SystemStatus> => {
+    const engine = simulator.status(marketClients.size + orderClients.size);
+    return {
+      backend: {
+        ok: true,
+        service: "orderbook-api",
+        uptime: process.uptime(),
+        timestamp: new Date().toISOString()
+      },
+      websocket: {
+        marketClients: marketClients.size,
+        orderClients: orderClients.size,
+        totalClients: marketClients.size + orderClients.size
+      },
+      eventBus: {
+        mode: eventBus.mode,
+        label: eventBus.mode === "kafka" ? "Kafka" : "Memory",
+        topicHint:
+          eventBus.mode === "kafka"
+            ? `${config.kafkaTopicTicks}, ${config.kafkaTopicOrders}`
+            : "In-process event log fallback"
+      },
+      storage: {
+        mode: store.mode,
+        label: store.mode === "postgres" ? "PostgreSQL" : "Memory",
+        shards: await store.stats()
+      },
+      engine,
+      orderCapabilities
+    };
+  };
+
   simulator.on("tick", (tick) => {
     orderService.recordTick(tick);
     for (const [socket, tokens] of marketClients) {
@@ -117,6 +166,8 @@ export const buildApp = async (options: BuildOptions = {}): Promise<TradingApp> 
     uptime: process.uptime(),
     engine: simulator.status(marketClients.size + orderClients.size)
   }));
+
+  app.get("/api/system/status", systemStatus);
 
   app.get("/api/bootstrap", async () => ({
     instruments,

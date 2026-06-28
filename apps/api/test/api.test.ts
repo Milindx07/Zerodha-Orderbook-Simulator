@@ -39,6 +39,18 @@ describe("orderbook api", () => {
     expect(payload.engine.databaseMode).toBe("memory");
   });
 
+  it("returns backend, websocket, event bus, storage, and order capability status", async () => {
+    const response = await tradingApp.app.inject({ method: "GET", url: "/api/system/status" });
+    expect(response.statusCode).toBe(200);
+    const payload = response.json();
+    expect(payload.backend.ok).toBe(true);
+    expect(payload.websocket.totalClients).toBe(0);
+    expect(payload.eventBus.label).toBe("Memory");
+    expect(payload.storage.label).toBe("Memory");
+    expect(payload.orderCapabilities.validity).toContain("TTL");
+    expect(payload.orderCapabilities.tagMaxLength).toBe(20);
+  });
+
   it("places a market order and updates positions", async () => {
     const bootstrap = (await tradingApp.app.inject({ method: "GET", url: "/api/bootstrap" })).json();
     const instrument = bootstrap.instruments.find((item: { tradingsymbol: string }) => item.tradingsymbol === "RELIANCE");
@@ -88,6 +100,30 @@ describe("orderbook api", () => {
 
     expect(cancelled.statusCode).toBe(200);
     expect(cancelled.json().status).toBe("CANCELLED");
+  });
+
+  it("accepts real-world TTL validity with minutes", async () => {
+    const bootstrap = (await tradingApp.app.inject({ method: "GET", url: "/api/bootstrap" })).json();
+    const instrument = bootstrap.instruments.find((item: { tradingsymbol: string }) => item.tradingsymbol === "ITC");
+
+    const response = await postJson("/api/orders", {
+      token: instrument.token,
+      tradingsymbol: instrument.tradingsymbol,
+      exchange: instrument.exchange,
+      transactionType: "BUY",
+      orderType: "LIMIT",
+      product: "MIS",
+      validity: "TTL",
+      validityTtl: 5,
+      quantity: 1,
+      price: 1,
+      tag: "scalp"
+    });
+
+    expect(response.statusCode).toBe(201);
+    expect(response.json().validity).toBe("TTL");
+    expect(response.json().validityTtl).toBe(5);
+    expect(response.json().status).toBe("OPEN");
   });
 
   it("accepts concurrent high-volume order placement", async () => {

@@ -7,7 +7,8 @@ import {
   OrderRequest,
   Position,
   PortfolioSummary,
-  ShardStats
+  ShardStats,
+  SystemStatus
 } from "@orderbook/shared";
 
 export const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8080";
@@ -32,22 +33,25 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   bootstrap: () => request<BootstrapPayload>("/api/bootstrap"),
+  systemStatus: () => request<SystemStatus>("/api/system/status"),
   ticks: () => request<MarketTick[]>("/api/ticks"),
   orders: () => request<Order[]>("/api/orders"),
   positions: () => request<Position[]>("/api/positions"),
   portfolio: () => request<PortfolioSummary>("/api/portfolio"),
   audit: () => request<AuditEvent[]>("/api/audit"),
   shards: () => request<ShardStats[]>("/api/shards"),
-  start: () => request<EngineStatus>("/api/simulation/start", { method: "POST" }),
-  stop: () => request<EngineStatus>("/api/simulation/stop", { method: "POST" }),
+  start: () => request<EngineStatus>("/api/simulation/start", { method: "POST", body: JSON.stringify({}) }),
+  stop: () => request<EngineStatus>("/api/simulation/stop", { method: "POST", body: JSON.stringify({}) }),
   burst: (multiplier = 80) =>
     request<EngineStatus>("/api/simulation/burst", {
       method: "POST",
       body: JSON.stringify({ multiplier })
     }),
-  reset: () => request<Pick<BootstrapPayload, "instruments" | "ticks" | "engine" | "shards">>("/api/simulation/reset", {
-    method: "POST"
-  }),
+  reset: () =>
+    request<Pick<BootstrapPayload, "instruments" | "ticks" | "engine" | "shards">>("/api/simulation/reset", {
+      method: "POST",
+      body: JSON.stringify({})
+    }),
   placeOrder: (order: OrderRequest) =>
     request<Order>("/api/orders", {
       method: "POST",

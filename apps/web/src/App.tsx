@@ -9,9 +9,12 @@ import {
   Send,
   Server,
   ShieldCheck,
+  SlidersHorizontal,
+  Tag,
   SquarePen,
   TrendingDown,
   TrendingUp,
+  Wifi,
   X,
   Zap
 } from "lucide-react";
@@ -26,6 +29,7 @@ import {
   OrderRequest,
   OrderType,
   ProductType,
+  SystemStatus,
   TransactionType,
   Validity,
   WsEnvelope
@@ -44,10 +48,19 @@ interface OrderDraft {
   orderType: OrderType;
   product: ProductType;
   validity: Validity;
+  validityTtl: number;
   quantity: number;
   price: string;
   triggerPrice: string;
   tag: string;
+}
+
+type StatusSection = "backend" | "ws" | "events" | "storage";
+
+interface StatusDetail {
+  section: StatusSection;
+  title: string;
+  rows: Array<{ label: string; value: string; tone?: "neutral" | "good" | "bad" | "warn" }>;
 }
 
 const initialDraft: OrderDraft = {
@@ -55,6 +68,7 @@ const initialDraft: OrderDraft = {
   orderType: "LIMIT",
   product: "MIS",
   validity: "DAY",
+  validityTtl: 5,
   quantity: 1,
   price: "",
   triggerPrice: "",
@@ -77,6 +91,64 @@ const statusTone = (status: string) => {
   return "neutral";
 };
 
+const uptimeLabel = (seconds: number) => {
+  const minutes = Math.floor(seconds / 60);
+  const remainingSeconds = Math.floor(seconds % 60);
+  return minutes > 0 ? `${minutes}m ${remainingSeconds}s` : `${remainingSeconds}s`;
+};
+
+const buildStatusDetail = (section: StatusSection, status: SystemStatus, connection: { market: boolean; orders: boolean }): StatusDetail => {
+  if (section === "backend") {
+    return {
+      section,
+      title: "Backend Status",
+      rows: [
+        { label: "Service", value: status.backend.service, tone: "good" },
+        { label: "Health", value: status.backend.ok ? "OK" : "Down", tone: status.backend.ok ? "good" : "bad" },
+        { label: "Uptime", value: uptimeLabel(status.backend.uptime) },
+        { label: "Engine", value: status.engine.running ? "Streaming" : "Paused", tone: status.engine.running ? "good" : "warn" }
+      ]
+    };
+  }
+
+  if (section === "ws") {
+    const live = connection.market && connection.orders;
+    return {
+      section,
+      title: "WebSocket Status",
+      rows: [
+        { label: "Browser feed", value: live ? "Connected" : "Disconnected", tone: live ? "good" : "bad" },
+        { label: "Backend clients", value: String(status.websocket.totalClients) },
+        { label: "Market sockets", value: String(status.websocket.marketClients) },
+        { label: "Order sockets", value: String(status.websocket.orderClients) }
+      ]
+    };
+  }
+
+  if (section === "events") {
+    return {
+      section,
+      title: "Event Bus Status",
+      rows: [
+        { label: "Mode", value: status.eventBus.label, tone: status.eventBus.mode === "kafka" ? "good" : "warn" },
+        { label: "Backend", value: status.eventBus.mode === "kafka" ? "Kafka producer" : "In-memory fallback" },
+        { label: "Topics", value: status.eventBus.topicHint }
+      ]
+    };
+  }
+
+  return {
+    section,
+    title: "Storage Status",
+    rows: [
+      { label: "Mode", value: status.storage.label, tone: status.storage.mode === "postgres" ? "good" : "warn" },
+      { label: "Backend", value: status.storage.mode === "postgres" ? "PostgreSQL shards" : "In-memory fallback" },
+      { label: "Shards", value: status.storage.shards.map((shard) => `${shard.shardId}:${shard.instruments.length}`).join("  ") },
+      { label: "Rows", value: `${status.storage.shards.reduce((sum, shard) => sum + shard.orders, 0)} orders / ${status.storage.shards.reduce((sum, shard) => sum + shard.ticks, 0)} ticks` }
+    ]
+  };
+};
+
 export function App() {
   const [instruments, setInstruments] = useState<Instrument[]>([]);
   const [ticks, setTicks] = useState<Map<number, MarketTick>>(new Map());
@@ -85,6 +157,8 @@ export function App() {
   const [positions, setPositions] = useState<BootstrapPayload["positions"]>([]);
   const [portfolio, setPortfolio] = useState<BootstrapPayload["portfolio"] | null>(null);
   const [engine, setEngine] = useState<EngineStatus | null>(null);
+  const [systemStatus, setSystemStatus] = useState<SystemStatus | null>(null);
+  const [statusDetail, setStatusDetail] = useState<StatusDetail | null>(null);
   const [shards, setShards] = useState<BootstrapPayload["shards"]>([]);
   const [audit, setAudit] = useState<AuditEvent[]>([]);
   const [selectedToken, setSelectedToken] = useState<number | null>(null);
@@ -103,6 +177,16 @@ export function App() {
   const selectedInstrument = instruments.find((instrument) => instrument.token === selectedTick?.token) ?? instruments[0];
   const chartData = selectedTick ? history[selectedTick.token] ?? [] : [];
   const openOrders = orders.filter((order) => marketStatuses.has(order.status));
+  const capabilities = systemStatus?.orderCapabilities ?? {
+    orderTypes: ["MARKET", "LIMIT", "SL", "SL-M"] as OrderType[],
+    products: ["CNC", "MIS", "NRML"] as ProductType[],
+    validity: ["DAY", "IOC", "TTL"] as Validity[],
+    ttlRangeMinutes: { min: 1, max: 999, defaultValue: 5 },
+    triggerOrderTypes: ["SL", "SL-M"] as OrderType[],
+    tagPresets: ["intraday", "delivery", "hedge", "scalp", "basket", "api"],
+    tagMaxLength: 20
+  };
+  const triggerEnabled = capabilities.triggerOrderTypes.includes(draft.orderType);
 
   const setTickSnapshot = (snapshot: MarketTick[]) => {
     setTicks(new Map(snapshot.map((tick) => [tick.token, tick])));
@@ -140,14 +224,15 @@ export function App() {
   const loadBootstrap = async () => {
     setBusy("refresh");
     try {
-      const data = await api.bootstrap();
+      const [data, status] = await Promise.all([api.bootstrap(), api.systemStatus()]);
       setInstruments(data.instruments);
       setTickSnapshot(data.ticks);
       setOrders(data.orders);
       setPositions(data.positions);
       setPortfolio(data.portfolio);
-      setEngine(data.engine);
-      setShards(data.shards);
+      setEngine(status.engine);
+      setSystemStatus(status);
+      setShards(status.storage.shards);
       setAudit(data.audit);
       setSelectedToken((current) => current ?? data.instruments[0]?.token ?? null);
       setNotice("Ready");
@@ -159,16 +244,19 @@ export function App() {
   };
 
   const refreshAccount = async () => {
-    const [nextPositions, nextPortfolio, nextShards, nextAudit] = await Promise.all([
+    const [nextPositions, nextPortfolio, nextShards, nextAudit, nextStatus] = await Promise.all([
       api.positions(),
       api.portfolio(),
       api.shards(),
-      api.audit()
+      api.audit(),
+      api.systemStatus()
     ]);
     setPositions(nextPositions);
     setPortfolio(nextPortfolio);
-    setShards(nextShards);
+    setShards(nextStatus.storage.shards.length ? nextStatus.storage.shards : nextShards);
     setAudit(nextAudit);
+    setEngine(nextStatus.engine);
+    setSystemStatus(nextStatus);
   };
 
   useEffect(() => {
@@ -226,10 +314,27 @@ export function App() {
     }
   };
 
+  const inspectSystem = async (section: StatusSection) => {
+    setBusy(`status-${section}`);
+    try {
+      const status = await api.systemStatus();
+      setSystemStatus(status);
+      setEngine(status.engine);
+      setShards(status.storage.shards);
+      setStatusDetail(buildStatusDetail(section, status, connection));
+      setNotice(`${section.toUpperCase()} returned by backend`);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Status check failed");
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const resetAll = async () => {
     setBusy("reset");
     try {
       const data = await api.reset();
+      const status = await api.systemStatus();
       setInstruments(data.instruments);
       setTickSnapshot(data.ticks);
       setOrders([]);
@@ -242,9 +347,11 @@ export function App() {
         unrealizedPnl: 0,
         ordersToday: 0
       });
-      setEngine(data.engine);
-      setShards(data.shards);
+      setEngine(status.engine);
+      setSystemStatus(status);
+      setShards(status.storage.shards.length ? status.storage.shards : data.shards);
       setAudit([]);
+      setStatusDetail(null);
       setNotice("Reset complete");
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Reset failed");
@@ -259,6 +366,26 @@ export function App() {
     if (tick) setDraft((current) => ({ ...current, price: tick.lastPrice.toFixed(2) }));
   };
 
+  const chooseOrderType = (orderType: OrderType) => {
+    setDraft((current) => {
+      const next: OrderDraft = { ...current, orderType };
+      if (orderType === "MARKET" || orderType === "SL-M") next.price = "";
+      if (["SL", "SL-M"].includes(orderType) && selectedTick && !next.triggerPrice) {
+        next.triggerPrice = selectedTick.lastPrice.toFixed(2);
+      }
+      return next;
+    });
+  };
+
+  const fillTriggerFromMarket = () => {
+    if (!selectedTick) return;
+    setDraft((current) => ({ ...current, triggerPrice: selectedTick.lastPrice.toFixed(2) }));
+  };
+
+  const applyTag = (tagValue: string) => {
+    setDraft((current) => ({ ...current, tag: tagValue.slice(0, systemStatus?.orderCapabilities.tagMaxLength ?? 20) }));
+  };
+
   const submitOrder = async () => {
     if (!selectedInstrument || !selectedTick) return;
     setBusy("order");
@@ -271,10 +398,11 @@ export function App() {
         orderType: draft.orderType,
         product: draft.product,
         validity: draft.validity,
+        validityTtl: draft.validity === "TTL" ? Number(draft.validityTtl) : undefined,
         quantity: Number(draft.quantity),
         tag: draft.tag || undefined
       };
-      if (draft.orderType !== "MARKET" && draft.price) payload.price = Number(draft.price);
+      if (["LIMIT", "SL"].includes(draft.orderType) && draft.price) payload.price = Number(draft.price);
       if (["SL", "SL-M"].includes(draft.orderType) && draft.triggerPrice) {
         payload.triggerPrice = Number(draft.triggerPrice);
       }
@@ -334,23 +462,41 @@ export function App() {
           </div>
         </div>
         <div className="top-actions">
-          <StatusPill tone={connection.market && connection.orders ? "good" : "warn"}>
-            <RadioDot active={connection.market && connection.orders} />
-            WS
-          </StatusPill>
-          <StatusPill tone={engine?.kafkaMode === "kafka" ? "good" : "neutral"}>
+          <StatusButton tone={systemStatus?.backend.ok ? "good" : "warn"} onClick={() => inspectSystem("backend")}>
             <Server size={15} />
-            {engine?.kafkaMode ?? "memory"}
-          </StatusPill>
-          <StatusPill tone={engine?.databaseMode === "postgres" ? "good" : "neutral"}>
+            Backend {systemStatus?.backend.ok ? "OK" : "Checking"}
+          </StatusButton>
+          <StatusButton tone={connection.market && connection.orders ? "good" : "warn"} onClick={() => inspectSystem("ws")}>
+            <RadioDot active={connection.market && connection.orders} />
+            WS {connection.market && connection.orders ? "Live" : "Offline"}
+          </StatusButton>
+          <StatusButton tone={engine?.kafkaMode === "kafka" ? "good" : "warn"} onClick={() => inspectSystem("events")}>
+            <Activity size={15} />
+            Events {systemStatus?.eventBus.label ?? (engine?.kafkaMode === "kafka" ? "Kafka" : "Memory")}
+          </StatusButton>
+          <StatusButton tone={engine?.databaseMode === "postgres" ? "good" : "warn"} onClick={() => inspectSystem("storage")}>
             <Database size={15} />
-            {engine?.databaseMode ?? "memory"}
-          </StatusPill>
+            Storage {systemStatus?.storage.label ?? (engine?.databaseMode === "postgres" ? "Postgres" : "Memory")}
+          </StatusButton>
           <button className="icon-button" onClick={loadBootstrap} disabled={busy === "refresh"} title="Refresh">
             <RefreshCw size={17} />
           </button>
         </div>
       </header>
+
+      {statusDetail && (
+        <section className="status-detail">
+          <div className="status-detail-title">
+            <SlidersHorizontal size={16} />
+            <strong>{statusDetail.title}</strong>
+          </div>
+          <div className="status-detail-grid">
+            {statusDetail.rows.map((row) => (
+              <Metric key={`${statusDetail.section}-${row.label}`} label={row.label} value={row.value} tone={row.tone ?? "neutral"} />
+            ))}
+          </div>
+        </section>
+      )}
 
       <section className="command-bar">
         <Metric label="Equity" value={portfolio ? formatMoney(portfolio.equity) : "-"} />
@@ -468,19 +614,18 @@ export function App() {
           <div className="form-grid">
             <label>
               Type
-              <select value={draft.orderType} onChange={(event) => setDraft((current) => ({ ...current, orderType: event.target.value as OrderType }))}>
-                <option>MARKET</option>
-                <option>LIMIT</option>
-                <option>SL</option>
-                <option>SL-M</option>
+              <select value={draft.orderType} onChange={(event) => chooseOrderType(event.target.value as OrderType)}>
+                {capabilities.orderTypes.map((orderType) => (
+                  <option key={orderType}>{orderType}</option>
+                ))}
               </select>
             </label>
             <label>
               Product
               <select value={draft.product} onChange={(event) => setDraft((current) => ({ ...current, product: event.target.value as ProductType }))}>
-                <option>MIS</option>
-                <option>CNC</option>
-                <option>NRML</option>
+                {capabilities.products.map((product) => (
+                  <option key={product}>{product}</option>
+                ))}
               </select>
             </label>
             <label>
@@ -490,28 +635,46 @@ export function App() {
             <label>
               Validity
               <select value={draft.validity} onChange={(event) => setDraft((current) => ({ ...current, validity: event.target.value as Validity }))}>
-                <option>DAY</option>
-                <option>IOC</option>
+                {capabilities.validity.map((validity) => (
+                  <option key={validity}>{validity}</option>
+                ))}
               </select>
             </label>
+            {draft.validity === "TTL" && (
+              <label>
+                TTL min
+                <input
+                  type="number"
+                  min={capabilities.ttlRangeMinutes.min}
+                  max={capabilities.ttlRangeMinutes.max}
+                  value={draft.validityTtl}
+                  onChange={(event) => setDraft((current) => ({ ...current, validityTtl: Number(event.target.value) }))}
+                />
+              </label>
+            )}
             <label>
               Price
               <input
                 type="number"
                 min="0"
                 step="0.05"
-                disabled={draft.orderType === "MARKET" || draft.orderType === "SL-M"}
+                disabled={!["LIMIT", "SL"].includes(draft.orderType)}
                 value={draft.price}
                 onChange={(event) => setDraft((current) => ({ ...current, price: event.target.value }))}
               />
             </label>
-            <label>
-              Trigger
+            <label className="field-with-action">
+              <span>
+                Trigger
+                <button type="button" onClick={fillTriggerFromMarket} disabled={!triggerEnabled || !selectedTick}>
+                  LTP
+                </button>
+              </span>
               <input
                 type="number"
                 min="0"
                 step="0.05"
-                disabled={!["SL", "SL-M"].includes(draft.orderType)}
+                disabled={!triggerEnabled}
                 value={draft.triggerPrice}
                 onChange={(event) => setDraft((current) => ({ ...current, triggerPrice: event.target.value }))}
               />
@@ -519,8 +682,26 @@ export function App() {
           </div>
           <label>
             Tag
-            <input value={draft.tag} maxLength={64} onChange={(event) => setDraft((current) => ({ ...current, tag: event.target.value }))} />
+            <input
+              list="tag-presets"
+              value={draft.tag}
+              maxLength={capabilities.tagMaxLength}
+              onChange={(event) => setDraft((current) => ({ ...current, tag: event.target.value }))}
+            />
+            <datalist id="tag-presets">
+              {capabilities.tagPresets.map((tagValue) => (
+                <option value={tagValue} key={tagValue} />
+              ))}
+            </datalist>
           </label>
+          <div className="tag-row">
+            <Tag size={14} />
+            {capabilities.tagPresets.slice(0, 4).map((tagValue) => (
+              <button type="button" key={tagValue} onClick={() => applyTag(tagValue)}>
+                {tagValue}
+              </button>
+            ))}
+          </div>
           <button className={`submit ${draft.transactionType.toLowerCase()}`} onClick={submitOrder} disabled={busy !== null || !selectedTick}>
             <Send size={17} />
             Place {draft.transactionType}
@@ -647,7 +828,7 @@ function PanelTitle({ icon, title, meta }: { icon: ReactNode; title: string; met
   );
 }
 
-function Metric({ label, value, tone = "neutral" }: { label: string; value: string; tone?: "neutral" | "good" | "bad" }) {
+function Metric({ label, value, tone = "neutral" }: { label: string; value: string; tone?: "neutral" | "good" | "bad" | "warn" }) {
   return (
     <div className={`metric ${tone}`}>
       <span>{label}</span>
@@ -656,8 +837,20 @@ function Metric({ label, value, tone = "neutral" }: { label: string; value: stri
   );
 }
 
-function StatusPill({ tone, children }: { tone: "good" | "warn" | "bad" | "neutral"; children: ReactNode }) {
-  return <span className={`status ${tone}`}>{children}</span>;
+function StatusButton({
+  tone,
+  children,
+  onClick
+}: {
+  tone: "good" | "warn" | "bad" | "neutral";
+  children: ReactNode;
+  onClick: () => void;
+}) {
+  return (
+    <button className={`status ${tone}`} onClick={onClick}>
+      {children}
+    </button>
+  );
 }
 
 function RadioDot({ active }: { active: boolean }) {

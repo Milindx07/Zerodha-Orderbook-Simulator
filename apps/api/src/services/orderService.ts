@@ -27,12 +27,13 @@ const orderSchema = z.object({
   transactionType: z.enum(["BUY", "SELL"]),
   orderType: z.enum(["MARKET", "LIMIT", "SL", "SL-M"]),
   product: z.enum(["CNC", "MIS", "NRML"]),
-  validity: z.enum(["DAY", "IOC"]),
+  validity: z.enum(["DAY", "IOC", "TTL"]),
+  validityTtl: z.number().int().min(1).max(999).optional(),
   quantity: z.number().int().positive().max(100000),
   price: z.number().positive().optional(),
   triggerPrice: z.number().positive().optional(),
   disclosedQuantity: z.number().int().positive().optional(),
-  tag: z.string().max(64).optional(),
+  tag: z.string().regex(/^[A-Za-z0-9_-]{1,20}$/).optional(),
   clientId: z.string().max(64).optional()
 });
 
@@ -231,7 +232,13 @@ export class OrderService extends EventEmitter<OrderEvents> {
       }
     }
 
-    if (request.validity === "IOC" && ["OPEN", "TRIGGER PENDING"].includes(status)) {
+    if (request.validity === "TTL" && !request.validityTtl) {
+      status = "REJECTED";
+      rejectionReason = "TTL validity requires validityTtl in minutes";
+      filledQuantity = 0;
+      averagePrice = 0;
+      pendingQuantity = 0;
+    } else if (request.validity === "IOC" && ["OPEN", "TRIGGER PENDING"].includes(status)) {
       status = "CANCELLED";
       pendingQuantity = 0;
     }

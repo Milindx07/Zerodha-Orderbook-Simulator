@@ -2,7 +2,7 @@ export type Exchange = "NSE" | "BSE";
 export type TransactionType = "BUY" | "SELL";
 export type OrderType = "MARKET" | "LIMIT" | "SL" | "SL-M";
 export type ProductType = "CNC" | "MIS" | "NRML";
-export type Validity = "DAY" | "IOC";
+export type Validity = "DAY" | "IOC" | "TTL";
 export type OrderStatus =
   | "OPEN"
   | "TRIGGER PENDING"
@@ -61,6 +61,7 @@ export interface OrderRequest {
   orderType: OrderType;
   product: ProductType;
   validity: Validity;
+  validityTtl?: number;
   quantity: number;
   price?: number;
   triggerPrice?: number;
@@ -111,6 +112,44 @@ export interface EngineStatus {
   databaseMode: "postgres" | "memory";
   averageLatencyMs: number;
   lastTickAt?: string;
+}
+
+export interface SystemStatus {
+  backend: {
+    ok: boolean;
+    service: string;
+    uptime: number;
+    timestamp: string;
+  };
+  websocket: {
+    marketClients: number;
+    orderClients: number;
+    totalClients: number;
+  };
+  eventBus: {
+    mode: "kafka" | "memory";
+    label: "Kafka" | "Memory";
+    topicHint: string;
+  };
+  storage: {
+    mode: "postgres" | "memory";
+    label: "PostgreSQL" | "Memory";
+    shards: ShardStats[];
+  };
+  engine: EngineStatus;
+  orderCapabilities: {
+    orderTypes: OrderType[];
+    products: ProductType[];
+    validity: Validity[];
+    ttlRangeMinutes: {
+      min: number;
+      max: number;
+      defaultValue: number;
+    };
+    triggerOrderTypes: OrderType[];
+    tagPresets: string[];
+    tagMaxLength: number;
+  };
 }
 
 export interface ShardStats {
