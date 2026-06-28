@@ -1,0 +1,6 @@
+packages:
+  - "packages/shared"
+  - "apps/api"
+  - "apps/web"
+allowBuilds:
+  esbuild: true

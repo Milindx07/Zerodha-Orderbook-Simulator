@@ -1,0 +1,34 @@
+{
+  "name": "zerodha-orderbook-simulator",
+  "version": "1.0.0",
+  "private": true,
+  "packageManager": "pnpm@11.0.7",
+  "description": "End-to-end electronic trading orderbook simulator with WebSocket market data, Kafka ingestion, and sharded PostgreSQL persistence.",
+  "type": "module",
+  "workspaces": [
+    "packages/shared",
+    "apps/api",
+    "apps/web"
+  ],
+  "scripts": {
+    "dev": "pnpm --filter @orderbook/shared build && concurrently -n api,web -c green,cyan \"pnpm --filter @orderbook/api dev\" \"pnpm --filter @orderbook/web dev\"",
+    "build": "pnpm --filter @orderbook/shared build && pnpm --filter @orderbook/api build && pnpm --filter @orderbook/web build",
+    "test": "pnpm --filter @orderbook/shared build && pnpm --filter @orderbook/api test",
+    "lint": "pnpm --filter @orderbook/shared build && pnpm --filter @orderbook/api lint && pnpm --filter @orderbook/web lint",
+    "docker:up": "docker compose up --build",
+    "docker:down": "docker compose down -v",
+    "prepare:deploy": "pnpm build && pnpm test"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1",
+    "typescript": "^5.9.3"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
+  }
+}
